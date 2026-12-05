@@ -5,13 +5,14 @@
 #ifdef _WIN32
 
 #include "IBonDriver2.h"
-#include "SianoDevice.hpp"
 #include "SianoProtocol.hpp"
+#include "TunerDevice.hpp"
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -56,13 +57,11 @@ public:
 
 private:
     void LoadIni(HMODULE module);
-    bool OpenDevice(const std::wstring& path);
     void OnTs(const uint8_t* data, size_t len);
 
     Config cfg_;
-    SianoDevice dev_;
+    std::unique_ptr<TunerDevice> dev_;
     bool is_open_ = false;
-    bool pid_added_ = false;
 
     DWORD cur_space_ = 0;
     DWORD cur_channel_ = 0;

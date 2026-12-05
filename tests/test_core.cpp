@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 waya0125
 #include "SianoProtocol.hpp"
+#include "vendors/IoDataSegclip.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -121,6 +122,51 @@ void TestAligner() {
     CHECK(more.size() == 188 && more[3] == 3);
 }
 
+void TestIoDataSegclip() {
+    using namespace oneseg::iodata;
+
+    // 1. GV-SC400 real capture: LE chal = e7 59 50 d7
+    {
+        const uint8_t chal[4] = {0xE7, 0x59, 0x50, 0xD7};
+        const uint8_t want_auth[8] = {0x15, 0xB0, 0xB6, 0x81, 0x77, 0x48, 0x53, 0xCD};
+        const uint8_t want_resp[8] = {0x7C, 0x23, 0x42, 0x5B, 0xC1, 0xD2, 0x83, 0x2A};
+        uint8_t auth[8]{}, resp[8]{};
+        DeriveAuthResponse(chal, false, kDefaultSessionStdKey.data(), resp, auth);
+        CHECK(std::memcmp(auth, want_auth, 8) == 0);
+        CHECK(std::memcmp(resp, want_resp, 8) == 0);
+    }
+
+    // 2. GV-SC200 BE/LE equivalence & round-trip decryption (bswap32 = false)
+    {
+        const uint8_t id_be[4] = {0xB2, 0xBF, 0x4C, 0x5D};
+        const uint8_t id_le[4] = {0x5D, 0x4C, 0xBF, 0xB2};
+        uint8_t r_be[8]{}, r_le[8]{};
+        DeriveAuthResponse(id_be, true, kDefaultSessionStdKey.data(), r_be);
+        DeriveAuthResponse(id_le, false, kDefaultSessionStdKey.data(), r_le);
+        CHECK(std::memcmp(r_be, r_le, 8) == 0);
+
+        auto ks = DesMakeSchedule(kDefaultSessionStdKey.data());
+        uint8_t plain[188];
+        plain[0] = 0x47; plain[1] = 0x1F; plain[2] = 0xFF; plain[3] = 0x10;
+        for (int i = 4; i < 188; ++i) plain[i] = static_cast<uint8_t>(i);
+        uint8_t enc[188];
+        std::memcpy(enc, plain, 4);
+        for (int off = 4; off < 188; off += 8) {
+            uint8_t ct[8]{};
+            DesCryptBlock(plain + off, ct, ks, false);
+            std::memcpy(enc + off, ct + 4, 4);
+            std::memcpy(enc + off + 4, ct, 4);
+        }
+        uint8_t dec[188]{};
+        DecryptTsPacket(enc, dec, ks, false);
+        CHECK(std::memcmp(dec, plain, 188) == 0);
+    }
+
+    // 3. GV-SC400 path matcher
+    CHECK(IsGvSc400OnesegPath(L"\\\\?\\usbstor#disk&ven_i-o_data&prod_gv-sc400_oneseg&rev_0000#1234"));
+    CHECK(!IsGvSc400OnesegPath(L"\\\\?\\usbstor#cdrom&ven_i-o_data&prod_gv-sc400_drive&rev_0000#1234"));
+}
+
 } // namespace
 
 int main() {
@@ -129,6 +175,7 @@ int main() {
     TestFirmware();
     TestVersionStats();
     TestAligner();
+    TestIoDataSegclip();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;

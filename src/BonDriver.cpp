@@ -5,6 +5,10 @@
 #include "BonDriver.hpp"
 
 #include "Log.hpp"
+#include "SianoDevice.hpp"
+#include "WinUsbDevice.hpp"
+#include "devices/GvSc200Device.hpp"
+#include "devices/GvSc400Device.hpp"
 
 #include <cstring>
 #include <cwchar>
@@ -20,15 +24,70 @@ constexpr DWORD kUhfChannels = 50; // 13〜62ch
 // 選局のあと TS を捨てる長さ（前のチャンネルの残りが数パケット混ざるため）
 constexpr auto kStaleTs = std::chrono::milliseconds(300);
 
-struct Model {
-    uint16_t vid, pid;
+// SianoDevice を TunerDevice インターフェースへ適合させるアダプター
+class SianoTunerAdapter final : public TunerDevice {
+public:
+    ~SianoTunerAdapter() override { Close(); }
+
+    bool Open(const std::wstring& path) override { return dev_.Open(path); }
+    bool Init(const std::wstring& firmware_path) override { return dev_.Init(firmware_path); }
+
+    bool Tune(int ch, uint32_t lock_timeout_ms, bool all_pids) override {
+        if (!dev_.Tune(siano::UhfFrequency(ch))) return false;
+        if (all_pids && !pid_added_) {
+            dev_.AddPid(siano::kAllPids);
+            pid_added_ = true;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(lock_timeout_ms);
+        for (;;) {
+            siano::Stats st;
+            if (dev_.GetStats(st)) {
+                Log("ch %d: demod %d SNR %d dB RSSI %d dBm", ch, st.demod_locked ? 1 : 0, st.snr, st.rssi);
+                if (st.demod_locked) break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        return true;
+    }
+
+    void SetTsCallback(TsCallback cb) override { dev_.SetTsCallback(std::move(cb)); }
+
+    float GetSignalLevel() override {
+        siano::Stats st;
+        return dev_.GetStats(st) ? static_cast<float>(st.snr) : 0.0f;
+    }
+
+    void Close() override {
+        dev_.SetTsCallback(nullptr);
+        if (pid_added_) {
+            dev_.RemovePid(siano::kAllPids);
+            pid_added_ = false;
+        }
+        dev_.Close();
+    }
+
+private:
+    SianoDevice dev_;
+    bool pid_added_ = false;
+};
+
+enum class DeviceKind { Siano, GvSc200, GvSc400 };
+
+struct Candidate {
+    DeviceKind kind;
+    std::wstring path;
     const wchar_t* name;
 };
 
-// 今は Siano（KDK-ONESEG-MINI/U2）だけ。UOT-100（10c4:2030）・GV-SC200（04bb:051d）は制御の手順を調べている途中
-const Model kModels[] = {
-    {0x187f, 0x0201, L"BonDriver_ONESEG (KDK-ONESEG-MINI/U2)"},
-};
+std::unique_ptr<TunerDevice> CreateTuner(DeviceKind kind) {
+    switch (kind) {
+        case DeviceKind::Siano:   return std::make_unique<SianoTunerAdapter>();
+        case DeviceKind::GvSc200: return std::make_unique<GvSc200Device>();
+        case DeviceKind::GvSc400: return std::make_unique<GvSc400Device>();
+    }
+    return nullptr;
+}
 
 std::wstring DirOf(const std::wstring& path) {
     const size_t p = path.find_last_of(L"\\/");
@@ -86,54 +145,63 @@ void BonDriverOneSeg::LoadIni(HMODULE module) {
     cfg_.lock_timeout_ms = static_cast<uint32_t>(GetPrivateProfileIntW(L"ONESEG", L"LockTimeoutMs", 3000, ini.c_str()));
 }
 
-bool BonDriverOneSeg::OpenDevice(const std::wstring& path) {
-    if (!dev_.Open(path)) return false;
-    if (!dev_.Init(cfg_.firmware_path)) {
-        dev_.Close();
-        return false;
-    }
-    return true;
-}
-
 const BOOL BonDriverOneSeg::OpenTuner(void) {
     if (is_open_) return TRUE;
-    std::vector<std::pair<std::wstring, const Model*>> found;
-    for (const auto& m : kModels) {
-        for (auto& p : WinUsbDevice::Enumerate(m.vid, m.pid)) found.emplace_back(std::move(p), &m);
+
+    std::vector<Candidate> found;
+    for (auto& p : WinUsbDevice::Enumerate(0x187f, 0x0201)) {
+        found.push_back({DeviceKind::Siano, std::move(p), L"BonDriver_ONESEG (KDK-ONESEG-MINI/U2)"});
+    }
+    for (auto& p : WinUsbDevice::Enumerate(0x04bb, 0x051d)) {
+        found.push_back({DeviceKind::GvSc200, std::move(p), L"BonDriver_ONESEG (I-O DATA GV-SC200)"});
+    }
+    for (auto& p : GvSc400Device::Enumerate()) {
+        found.push_back({DeviceKind::GvSc400, std::move(p), L"BonDriver_ONESEG (I-O DATA GV-SC400)"});
     }
     if (found.empty()) {
-        Log("no tuner found (assign WinUSB with Zadig?)");
+        Log("no tuner found");
         return FALSE;
     }
+
+    auto try_open = [&](const Candidate& c) -> bool {
+        auto d = CreateTuner(c.kind);
+        if (!d || !d->Open(c.path)) return false;
+        if (!d->Init(cfg_.firmware_path)) {
+            d->Close();
+            return false;
+        }
+        dev_ = std::move(d);
+        tuner_name_ = c.name;
+        return true;
+    };
+
     bool ok = false;
     if (cfg_.device_index >= 0) {
         if (static_cast<size_t>(cfg_.device_index) < found.size()) {
-            ok = OpenDevice(found[cfg_.device_index].first);
-            if (ok) tuner_name_ = found[cfg_.device_index].second->name;
+            ok = try_open(found[cfg_.device_index]);
         } else {
             Log("DeviceIndex=%d but only %zu tuner(s) found", cfg_.device_index, found.size());
         }
     } else {
-        // 空いているもの（他のアプリが開いている機器は WinUsb の Open に失敗する）
         for (size_t i = 0; i < found.size() && !ok; ++i) {
-            ok = OpenDevice(found[i].first);
-            if (ok) {
-                tuner_name_ = found[i].second->name;
+            if (try_open(found[i])) {
+                ok = true;
                 Log("using device %zu", i);
             }
         }
     }
     if (!ok) return FALSE;
     is_open_ = true;
-    pid_added_ = false;
     return TRUE;
 }
 
 void BonDriverOneSeg::CloseTuner(void) {
     if (!is_open_) return;
-    dev_.SetTsCallback(nullptr);
-    if (pid_added_) dev_.RemovePid(siano::kAllPids);
-    dev_.Close();
+    if (dev_) {
+        dev_->SetTsCallback(nullptr);
+        dev_->Close();
+        dev_.reset();
+    }
     is_open_ = false;
     PurgeTsStream();
     queue_cv_.notify_all();
@@ -144,32 +212,17 @@ const BOOL BonDriverOneSeg::SetChannel(const BYTE bCh) {
 }
 
 const BOOL BonDriverOneSeg::SetChannel(const DWORD dwSpace, const DWORD dwChannel) {
-    if (!is_open_ || dwSpace != kSpaceUHF || dwChannel >= kUhfChannels) return FALSE;
+    if (!is_open_ || !dev_ || dwSpace != kSpaceUHF || dwChannel >= kUhfChannels) return FALSE;
     const int ch = static_cast<int>(13 + dwChannel);
 
-    dev_.SetTsCallback(nullptr);
+    dev_->SetTsCallback(nullptr);
     PurgeTsStream();
-    if (!dev_.Tune(siano::UhfFrequency(ch))) {
-        return FALSE;
-    }
-    if (cfg_.all_pids && !pid_added_) {
-        dev_.AddPid(siano::kAllPids);
-        pid_added_ = true;
-    }
     aligner_.Reset();
     accept_after_ = std::chrono::steady_clock::now() + kStaleTs;
-    dev_.SetTsCallback([this](const uint8_t* d, size_t n) { OnTs(d, n); });
+    dev_->SetTsCallback([this](const uint8_t* d, size_t n) { OnTs(d, n); });
 
-    // ロックを待つ（固まらなくても TRUE を返し、TS が来れば流す）
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg_.lock_timeout_ms);
-    for (;;) {
-        siano::Stats st;
-        if (dev_.GetStats(st)) {
-            Log("ch %d: demod %d SNR %d dB RSSI %d dBm", ch, st.demod_locked ? 1 : 0, st.snr, st.rssi);
-            if (st.demod_locked) break;
-        }
-        if (std::chrono::steady_clock::now() >= deadline) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (!dev_->Tune(ch, cfg_.lock_timeout_ms, cfg_.all_pids)) {
+        return FALSE;
     }
 
     cur_space_ = dwSpace;
@@ -188,10 +241,8 @@ void BonDriverOneSeg::OnTs(const uint8_t* data, size_t len) {
 }
 
 const float BonDriverOneSeg::GetSignalLevel(void) {
-    if (!is_open_) return 0.0f;
-    siano::Stats st;
-    if (!dev_.GetStats(st)) return 0.0f;
-    return static_cast<float>(st.snr);
+    if (!is_open_ || !dev_) return 0.0f;
+    return dev_->GetSignalLevel();
 }
 
 const DWORD BonDriverOneSeg::WaitTsStream(const DWORD dwTimeOut) {

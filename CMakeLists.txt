@@ -8,15 +8,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # MSVC ビルド時は CRT を静的リンク（/MT）し、VC++ 再頒布可能パッケージ不要にする
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# メーカー共通ライブラリ: I-O DATA SEGCLIP（DES 鍵導出・TS 復号）
+add_library(iodata_segclip STATIC
+    src/vendors/IoDataSegclip.cpp
+)
+target_include_directories(iodata_segclip PUBLIC src)
+
 add_library(oneseg_core STATIC
     src/SianoProtocol.cpp
 )
 target_include_directories(oneseg_core PUBLIC src include)
+target_link_libraries(oneseg_core PUBLIC iodata_segclip)
 
 if(WIN32)
     add_library(BonDriver_ONESEG SHARED
         src/WinUsbDevice.cpp
         src/SianoDevice.cpp
+        src/devices/GvSc200Device.cpp
+        src/devices/GvSc400Device.cpp
         src/BonDriver.cpp
         src/DllMain.cpp
         src/BonDriver_ONESEG.def
