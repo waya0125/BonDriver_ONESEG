@@ -78,8 +78,8 @@ bool GvSc200Device::Init(const std::wstring&) {
     if (!usb_.BulkRead(kEpCmdIn, buf, sizeof(buf), 1000, &got) || got < 4) return false;
 
     uint8_t resp8[8]{};
-    iodata::DeriveAuthResponse(buf, /*big_endian=*/true, iodata::kDefaultSessionStdKey.data(), resp8);
-    session_ks_ = iodata::DesMakeSchedule(iodata::kDefaultSessionStdKey.data());
+    bondriver_common::iodata::DeriveAuthResponse(buf, /*big_endian=*/true, bondriver_common::iodata::kDefaultSessionStdKey.data(), resp8);
+    session_ks_ = bondriver_common::iodata::DesMakeSchedule(bondriver_common::iodata::kDefaultSessionStdKey.data());
 
     uint8_t cmd51[9];
     cmd51[0] = 0x51;
@@ -154,7 +154,7 @@ void GvSc200Device::OnRawTs(const uint8_t* data, size_t len) {
         }
         size_t pos = out.size();
         out.resize(pos + 188);
-        iodata::DecryptTsPacket(rx_rem_.data() + i, out.data() + pos, session_ks_, /*bswap32=*/false);
+        bondriver_common::iodata::DecryptTsPacket(rx_rem_.data() + i, out.data() + pos, session_ks_, /*bswap32=*/false);
         i += 188;
     }
     if (i > 0) {

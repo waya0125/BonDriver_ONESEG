@@ -5,7 +5,7 @@
 #ifdef _WIN32
 
 #include "TunerDevice.hpp"
-#include "vendors/IoDataSegclip.hpp"
+#include "bondriver_common/IoDataSegclip.hpp"
 
 #include <windows.h>
 
@@ -49,7 +49,7 @@ private:
 
     HANDLE handle_ = INVALID_HANDLE_VALUE;
     HANDLE mutex_ = nullptr;
-    iodata::DesSchedule session_ks_{};
+    bondriver_common::iodata::DesSchedule session_ks_{};
 
     std::mutex scsi_mu_;
     std::mutex cb_mu_;

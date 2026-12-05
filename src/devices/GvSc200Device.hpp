@@ -6,7 +6,7 @@
 
 #include "TunerDevice.hpp"
 #include "WinUsbDevice.hpp"
-#include "vendors/IoDataSegclip.hpp"
+#include "bondriver_common/IoDataSegclip.hpp"
 
 #include <mutex>
 #include <string>
@@ -41,7 +41,7 @@ private:
     void OnRawTs(const uint8_t* data, size_t len);
 
     WinUsbDevice usb_;
-    iodata::DesSchedule session_ks_{};
+    bondriver_common::iodata::DesSchedule session_ks_{};
     std::mutex cmd_mu_;
     std::mutex cb_mu_;
     TsCallback ts_cb_;

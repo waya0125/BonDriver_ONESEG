@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 waya0125
 #include "SianoProtocol.hpp"
-#include "vendors/IoDataSegclip.hpp"
+#include "bondriver_common/IoDataSegclip.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -123,7 +123,7 @@ void TestAligner() {
 }
 
 void TestIoDataSegclip() {
-    using namespace oneseg::iodata;
+    using namespace bondriver_common::iodata;
 
     // 1. GV-SC400 real capture: LE chal = e7 59 50 d7
     {

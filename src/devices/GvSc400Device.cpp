@@ -52,7 +52,7 @@ std::vector<std::wstring> GvSc400Device::Enumerate() {
         detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
         if (SetupDiGetDeviceInterfaceDetailW(devs, &if_data, detail, req_size, nullptr, nullptr)) {
             std::wstring path(detail->DevicePath);
-            if (iodata::IsGvSc400OnesegPath(path)) {
+            if (bondriver_common::iodata::IsGvSc400OnesegPath(path)) {
                 out.push_back(std::move(path));
             }
         }
@@ -139,8 +139,8 @@ bool GvSc400Device::Init(const std::wstring&) {
     if (!SendC0(SCSI_IOCTL_DATA_IN, 0x50, 0, 0, nullptr, 0, chal, 4)) return false;
 
     uint8_t resp8[8]{};
-    iodata::DeriveAuthResponse(chal, /*big_endian=*/false, iodata::kDefaultSessionStdKey.data(), resp8);
-    session_ks_ = iodata::DesMakeSchedule(iodata::kDefaultSessionStdKey.data());
+    bondriver_common::iodata::DeriveAuthResponse(chal, /*big_endian=*/false, bondriver_common::iodata::kDefaultSessionStdKey.data(), resp8);
+    session_ks_ = bondriver_common::iodata::DesMakeSchedule(bondriver_common::iodata::kDefaultSessionStdKey.data());
 
     if (!SendC0(SCSI_IOCTL_DATA_UNSPECIFIED, 0x27, 0, 0, resp8, sizeof(resp8), nullptr, 0)) return false;
     for (uint8_t sub : {uint8_t(0x21), uint8_t(0x22), uint8_t(0x20)}) {
@@ -223,7 +223,7 @@ void GvSc400Device::ReaderLoop() {
             if (raw[off + 3] != 0x47) continue;
             size_t pos = dec.size();
             dec.resize(pos + 188);
-            iodata::DecryptTsPacket(raw + off, dec.data() + pos, session_ks_, /*bswap32=*/true);
+            bondriver_common::iodata::DecryptTsPacket(raw + off, dec.data() + pos, session_ks_, /*bswap32=*/true);
         }
         if (!dec.empty()) {
             TsCallback cb;
